@@ -331,6 +331,7 @@ final class ChatTranscript extends JPanel implements Scrollable {
     private static final class Bubble extends JComponent {
         private static final Insets PADDING = new Insets(10, 14, 10, 14);
         private static final int CHIP_GAP = 6;
+        private static final int NOTICE_MARGIN = 2;
         final Kind kind;
         final JTextArea text = new JTextArea();
         private final List<ToolChip> chips = new ArrayList<>();
@@ -410,6 +411,8 @@ final class ChatTranscript extends JPanel implements Scrollable {
         /** Positions the chips (wrapping) and the text for this width; returns the height they need. */
         private int place(int width, boolean apply) {
             int inner = Math.max(40, width - PADDING.left - PADDING.right);
+            // a notice is a plain line without a bubble: a small margin, the same where it is placed and measured
+            int top = kind == Kind.NOTICE ? NOTICE_MARGIN : PADDING.top;
             int x = 0;
             int y = 0;
             int rowHeight = 0;
@@ -421,7 +424,7 @@ final class ChatTranscript extends JPanel implements Scrollable {
                     rowHeight = 0;
                 }
                 if (apply) {
-                    chip.setBounds(PADDING.left + x, PADDING.top + y, Math.min(size.width, inner), size.height);
+                    chip.setBounds(PADDING.left + x, top + y, Math.min(size.width, inner), size.height);
                 }
                 x += size.width + CHIP_GAP;
                 rowHeight = Math.max(rowHeight, size.height);
@@ -433,14 +436,14 @@ final class ChatTranscript extends JPanel implements Scrollable {
             if (showText) {
                 text.setSize(inner, Short.MAX_VALUE);
                 textHeight = text.getPreferredSize().height;
-                int textY = PADDING.top + chipsHeight + (chips.isEmpty() ? 0 : 8);
+                int textY = top + chipsHeight + (chips.isEmpty() ? 0 : 8);
                 if (apply) {
                     text.setBounds(PADDING.left, textY, inner, textHeight);
                 }
                 textHeight += chips.isEmpty() ? 0 : 8;
             }
             if (kind == Kind.NOTICE) {
-                return chipsHeight + textHeight + 4;
+                return top + chipsHeight + textHeight + NOTICE_MARGIN;
             }
             return PADDING.top + chipsHeight + textHeight + PADDING.bottom;
         }

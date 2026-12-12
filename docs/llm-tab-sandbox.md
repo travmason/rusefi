@@ -65,6 +65,27 @@ Ollama or OpenAI-compatible server. With an isolated account directory, keys
 entered in the sandbox stay out of the normal `~/.rusefi/llm-access` store.
 See [AI providers](llm-troubleshooting.md#ai-providers).
 
+## Chatting without hardware
+
+The sandbox cannot send. To try a whole conversation, including tool calls,
+without an ECU, start the pure-Java fake ECU and connect the full Console to it:
+
+```sh
+./gradlew :ecu_io:javaEcuSandbox      # terminal 1, listens on TCP 29001
+./gradlew :ui:shadowJar               # terminal 2
+java -Dini_file_path=firmware/tunerstudio/generated -jar console/rusefi_console.jar 29001
+```
+
+Then open the **AI Troubleshooting** tab. Both processes must read the same
+`.ini` directory: the fake ECU reports the signature of the first `rusefi*.ini`
+it finds there, and the Console looks for that signature in `ini_file_path`.
+The default directory is `firmware/tunerstudio/generated`. To use another one,
+pass `-PiniDir=/absolute/dir` to the fake ECU and the same directory to the Console.
+The fake ECU runs no engine logic. Its configuration pages start as zeros and
+only uptime changes, so the answers it supports are about tool plumbing, not
+tuning. This route works on macOS and ARM hosts. The C++ simulator does not run
+there (see [Build and CI Notes](AI/build-and-ci-notes.md#simulator-host-architecture)).
+
 ## Local storage and protocol
 
 The default directory is `~/.rusefi/llm-access`. Override it with the first main

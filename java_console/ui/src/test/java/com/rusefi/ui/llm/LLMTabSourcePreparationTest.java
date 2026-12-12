@@ -229,7 +229,7 @@ class LLMTabSourcePreparationTest {
             assertEquals(LlmProvider.ANTHROPIC, tab.selectedAccountForTest().provider);
             assertTrue(visible(JLabel.class).stream().anyMatch(label -> LLMTab.privacyNote("Anthropic").equals(label.getText())),
                     "the footer names who receives the conversation");
-            assertTrue(visible(JLabel.class).stream().anyMatch(label -> "Anthropic Claude API key saved".equals(label.getText())));
+            assertTrue(visible(JLabel.class).stream().anyMatch(label -> "API key saved".equals(label.getText())));
             assertTrue(menuItem("Edit connection...").isEnabled());
             assertTrue(menuItem("Remove connection...").isEnabled());
             assertTrue(menuItem("Remove API key").isEnabled());

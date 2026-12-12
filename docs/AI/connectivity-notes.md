@@ -121,6 +121,10 @@ logic runs, that is what the C++ simulator is for. Use it wherever a test needs 
 - In `TcpServerSandbox`, writes update simulated RAM and burns snapshot the requested page in memory.
   Reads and CRCs still describe RAM; `EcuSimulator.getBurnedPage` observes the separate snapshot.
   The snapshots do not survive a server restart.
+- `./gradlew :ecu_io:javaEcuSandbox` runs `TcpServerSandbox` on `TcpConnector.DEFAULT_PORT`. It
+  passes `-Dini_file_path` (default `firmware/tunerstudio/generated`, override with `-PiniDir=`), and
+  the sandbox reports the signature of the first `rusefi*.ini` there. A Console connecting to it must
+  use the same `ini_file_path`; otherwise `RealIniFileProvider` cannot match the signature locally.
 - `setMaxResponseSize` emulates the firmware transmit buffer (oversized read is `TS_RESPONSE_OUT_OF_RANGE`),
   `setFsImage` the read-only filesystem image pages, `setPage` the pages besides settings. Tooth logger,
   trigger scope and performance trace buffers are synthetic.

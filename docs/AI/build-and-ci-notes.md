@@ -99,6 +99,16 @@ to `amd64` makes apt resolve an install by downgrading the installed toolchain,
 which `apt-get -y` refuses (`Packages were downgraded and -y was used without
 --allow-downgrades`).
 
+### Simulator host architecture
+
+The C++ simulator uses the ChibiOS `SIMIA32` port and builds with `-m32`
+outside Windows (`simulator/Makefile`). It needs a 32-bit x86 toolchain and
+runtime, so it does not build or run on macOS or on ARM Linux, including
+an aarch64 devcontainer on Apple Silicon. On those hosts, use the pure-Java
+`./gradlew :ecu_io:javaEcuSandbox` for connectivity and UI work (see
+[Connectivity Notes](connectivity-notes.md#java-ecu-simulator)). It runs no
+engine logic.
+
 ### Simulator build feature flags
 
 The simulator Makefile does not track changes to board-derived

@@ -820,7 +820,7 @@ public final class LLMTab implements AutoCloseable {
         if (selected != null && selected.isApi()) {
             status.setText(!selected.connected ? "API key needed" : selected.reLoginRequired ? "API key rejected"
                     : selected.provider.baseUrlEditable ? selected.provider.displayName + " at " + ApiConnection.host(selected.settings.baseUrl)
-                    : selected.provider.displayName + " API key saved");
+                    : "API key saved"); // the provider is the account name above it
             statusDot.colorKey = isReadyAccount(selected) ? "Console.Status.connected.dot" : "Console.Status.pending.dot";
             return;
         }

@@ -46,6 +46,21 @@ class ChatTranscriptTest {
     }
 
     @Test
+    void noticeTextFitsInsideItsRow() {
+        ChatTranscript chat = new ChatTranscript("empty");
+        chat.addNotice("Connect to an ECU in Console, then start a new conversation.");
+        chat.setSize(600, 400);
+        chat.doLayout();
+        java.awt.Container notice = (java.awt.Container) chat.getComponent(0);
+        notice.doLayout();
+        javax.swing.JTextArea text = (javax.swing.JTextArea) notice.getComponent(0);
+        int textBottom = text.getY() + text.getHeight();
+        // the whole line is inside its row, not cut off at the bottom
+        assertTrue(text.getY() >= 0 && textBottom <= notice.getHeight(),
+                "text bottom " + textBottom + " vs row height " + notice.getHeight());
+    }
+
+    @Test
     void unknownToolsAreNamedInWords() {
         assertEquals("some new tool", ChatTranscript.ToolChip.describe("some_new_tool"));
     }

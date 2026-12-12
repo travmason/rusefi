@@ -75,6 +75,19 @@ dependencies {
 }
 
 // Explicitly selected hardware only; never part of the automated test suite.
+// Pure-Java stand-in ECU on TCP 29001 for console development where the C++ simulator cannot run
+// (it is a 32-bit x86 build: not on macOS or ARM Linux). Pages are all zeros and only the uptime gauge moves;
+// no engine logic runs. Run the console with the same -Dini_file_path so it finds the matching .ini.
+tasks.register('javaEcuSandbox', JavaExec) {
+    dependsOn testClasses
+    group = 'Execution'
+    description = 'Fake TunerStudio-protocol ECU on TCP 29001 (no hardware, no engine logic)'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.rusefi.binaryprotocol.test.TcpServerSandbox'
+    systemProperty 'ini_file_path', project.findProperty('iniDir')
+            ?: rootProject.file('firmware/tunerstudio/generated').absolutePath
+}
+
 tasks.register('slcanConnectorSandbox', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath

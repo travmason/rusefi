@@ -39,4 +39,5 @@
 		"lowercase-global"
 	],
 	"cmake.sourceDirectory": "/Users/tmason/code/rusefi/misc/libopenblt_jni",
+	"java.configuration.updateBuildConfiguration": "automatic",
 }
