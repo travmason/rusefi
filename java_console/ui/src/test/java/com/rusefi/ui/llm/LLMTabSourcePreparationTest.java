@@ -138,7 +138,7 @@ class LLMTabSourcePreparationTest {
             assertEquals(new JComboBox<>().getFont(), model.getFont());
             assertEquals(220, model.getPreferredSize().width);
             assertEquals(JoinedButtons.HEIGHT, model.getPreferredSize().height);
-            JTextArea prompt = visible(JTextArea.class).stream().filter(area -> "Message to ChatGPT".equals(
+            JTextArea prompt = visible(JTextArea.class).stream().filter(area -> "Message to the assistant".equals(
                     area.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow();
             assertEquals(new JTextArea().getFont(), prompt.getFont());
             InputMap keys = prompt.getInputMap(JComponent.WHEN_FOCUSED);
@@ -148,7 +148,7 @@ class LLMTabSourcePreparationTest {
             assertTrue(visible(JLabel.class).stream().anyMatch(label -> LLMTab.PRIVACY_NOTE.equals(label.getText())));
             assertTrue(visible(JLabel.class).stream().anyMatch(label -> "ready@example.com".equals(label.getText())),
                     "the account card shows the e-mail, not the generated connection name");
-            assertNotNull(menuItem("Add account..."));
+            assertNotNull(menuItem("Add ChatGPT account..."));
             assertTrue(menuItem("Sign out").isEnabled());
             assertTrue(visible(JLabel.class).stream().anyMatch(label -> label.getText() != null
                     && label.getText().startsWith("No ECU connected")));
@@ -199,6 +199,49 @@ class LLMTabSourcePreparationTest {
             return null;
         });
         assertTrue(Files.exists(directory.resolve("accounts/session.lock")));
+    }
+
+    @Test void addingAnApiConnectionOpensTheConversationForThatProvider() throws Exception {
+        sources.cached = true;
+        FakeApiHttp http = new FakeApiHttp();
+        http.responder = request -> request.url.endsWith("/models?limit=1000")
+                ? "{\"data\":[{\"id\":\"claude-x\",\"display_name\":\"Claude X\"}]}" : null;
+        AtomicReference<ChatGptClient.Account> editing = new AtomicReference<>();
+        edt(() -> {
+            tab = new LLMTab(directory.resolve("accounts"), link, sources,
+                    path -> new ChatGptClient(path, new UiTransport(), http),
+                    uri -> { throw new AssertionError("API connections need no browser"); }, null);
+            tab.setConnectionEditorForTest(account -> {
+                editing.set(account);
+                try {
+                    return ApiConnection.create(LlmProvider.ANTHROPIC, "Claude", null, "", 0, "sk-ant-test");
+                } catch (IOException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            return null;
+        });
+        await(() -> button("Other AI providers...") != null && button("Other AI providers...").isEnabled());
+        edt(() -> { button("Other AI providers...").doClick(); return null; });
+        await(() -> button("Send") != null && button("Send").isEnabled());
+        edt(() -> {
+            assertNull(editing.get(), "the button adds a connection");
+            assertEquals(LlmProvider.ANTHROPIC, tab.selectedAccountForTest().provider);
+            assertTrue(visible(JLabel.class).stream().anyMatch(label -> LLMTab.privacyNote("Anthropic").equals(label.getText())),
+                    "the footer names who receives the conversation");
+            assertTrue(visible(JLabel.class).stream().anyMatch(label -> "Anthropic Claude API key saved".equals(label.getText())));
+            assertTrue(menuItem("Edit connection...").isEnabled());
+            assertTrue(menuItem("Remove connection...").isEnabled());
+            assertTrue(menuItem("Remove API key").isEnabled());
+            assertNotNull(menuItem("Add ChatGPT account..."));
+            return null;
+        });
+        assertEquals("sk-ant-test", http.last().headers.get("x-api-key"));
+        edt(() -> { menuItem("Remove API key").doClick(); return null; });
+        await(() -> button("Enter API key") != null && button("Enter API key").isEnabled());
+        edt(() -> { button("Enter API key").doClick(); return null; });
+        await(() -> button("Send") != null && button("Send").isEnabled());
+        assertEquals(LlmProvider.ANTHROPIC, edt(() -> editing.get().provider), "the login button edits the selected connection");
     }
 
     @Test void startupPrefersPersistedLastReadyAccountAndLoadsModelsWithoutBrowser() throws Exception {
@@ -282,8 +325,8 @@ class LLMTabSourcePreparationTest {
         UiTransport transport = new UiTransport();
         open(transport, uri -> { browserRequested.countDown(); return true; });
         // Account-store startup briefly enables controls before queuing the initial model load.
-        await(() -> transport.models.get() == 1 && menuItem("Add account...").isEnabled());
-        edt(() -> { menuItem("Add account...").doClick(); return null; });
+        await(() -> transport.models.get() == 1 && menuItem("Add ChatGPT account...").isEnabled());
+        edt(() -> { menuItem("Add ChatGPT account...").doClick(); return null; });
         assertTrue(browserRequested.await(5, TimeUnit.SECONDS));
         await(() -> button("Cancel sign-in") != null && button("Cancel sign-in").isEnabled());
         edt(() -> {
@@ -291,7 +334,7 @@ class LLMTabSourcePreparationTest {
             button("Cancel sign-in").doClick();
             return null;
         });
-        await(() -> button("Send") != null && button("Cancel sign-in") == null && menuItem("Add account...").isEnabled());
+        await(() -> button("Send") != null && button("Cancel sign-in") == null && menuItem("Add ChatGPT account...").isEnabled());
         edt(() -> {
             assertEquals("ready-id", tab.selectedAccountForTest().id);
             assertEquals(3, accountItems());

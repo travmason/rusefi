@@ -13,7 +13,10 @@ import java.util.function.Consumer;
 
 import static com.rusefi.ui.llm.ChatGptClient.*;
 
-/** Stateless Responses function-call loop. Only complete turns become conversation history. */
+/**
+ * Stateless function-call loop over {@code [tag:llm_canonical_history]} items, for every provider. Only complete
+ * turns become conversation history.
+ */
 final class ChatGptAgent {
     // Never log prompts, reply text or tool arguments; tool names, counts and sizes only.
     private static final com.devexperts.logging.Logging log = com.devexperts.logging.Logging.getLogging(ChatGptAgent.class);
@@ -44,7 +47,7 @@ final class ChatGptAgent {
     static final int MAX_HISTORY = 1024 * 1024;
     static final int MAX_RESULT = 64 * 1024;
     private static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1, runnable -> {
-        Thread thread = new Thread(runnable, "chatgpt-turn-deadline");
+        Thread thread = new Thread(runnable, "llm-turn-deadline");
         thread.setDaemon(true);
         return thread;
     });
@@ -74,7 +77,14 @@ final class ChatGptAgent {
      */
     static JSONArray run(ModelRequest request, Tools tools, JSONArray previous, String prompt, java.util.List<Attachment> attachments,
                          Consumer<String> delta, Consumer<String> progress, Cancellation cancellation) throws Exception {
-        ScheduledFuture<?> deadline = DEADLINES.schedule(cancellation::cancel, 120, TimeUnit.SECONDS);
+        return run(request, tools, previous, prompt, attachments, 120, delta, progress, cancellation);
+    }
+
+    /** @param deadlineSeconds the turn is cancelled after this long; local models need longer than hosted ones */
+    static JSONArray run(ModelRequest request, Tools tools, JSONArray previous, String prompt, java.util.List<Attachment> attachments,
+                         int deadlineSeconds, Consumer<String> delta, Consumer<String> progress,
+                         Cancellation cancellation) throws Exception {
+        ScheduledFuture<?> deadline = DEADLINES.schedule(cancellation::cancel, deadlineSeconds, TimeUnit.SECONDS);
         try {
             JSONArray history = runLoop(request, tools, previous, Attachment.userMessage(prompt, attachments), delta, progress, cancellation);
             return attachments.isEmpty() ? history : Attachment.withoutImages(history);
@@ -99,14 +109,14 @@ final class ChatGptAgent {
             cancellation.check();
             tools.checkConnected();
             if (response.output == null) {
-                throw new IOException("ChatGPT completed without response items.");
+                throw new IOException("The model completed without response items.");
             }
             history.addAll(response.output); // Includes opaque reasoning items, unchanged.
             checkSize(history);
             boolean called = false;
             for (Object item : response.output) {
                 if (!(item instanceof JSONObject)) {
-                    throw new IOException("ChatGPT returned an invalid response item.");
+                    throw new IOException("The model returned an invalid response item.");
                 }
                 JSONObject output = (JSONObject) item;
                 if (!"function_call".equals(string(output, "type"))) {
@@ -115,7 +125,7 @@ final class ChatGptAgent {
                 called = true;
                 String id = string(output, "call_id");
                 if (id.isEmpty() || !callIds.add(id)) {
-                    throw new IOException("ChatGPT returned a missing or repeated tool call ID.");
+                    throw new IOException("The model returned a missing or repeated tool call ID.");
                 }
                 if (callIds.size() > MAX_CALLS || round == MAX_ROUNDS - 1) {
                     throw new IOException("Tool limit reached. Ask a narrower troubleshooting question.");

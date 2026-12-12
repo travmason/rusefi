@@ -59,6 +59,12 @@ plan access, and never opens a browser automatically on startup.
 when sign-in or renewed authorization is required.
 Reselect an account to retry a failed model-catalog request.
 
+To try another provider, click **Other AI providers...** (or use the account
+menu) and enter an Anthropic, Gemini or OpenAI API key, or the address of an
+Ollama or OpenAI-compatible server. With an isolated account directory, keys
+entered in the sandbox stay out of the normal `~/.rusefi/llm-access` store.
+See [AI providers](llm-troubleshooting.md#ai-providers).
+
 ## Local storage and protocol
 
 The default directory is `~/.rusefi/llm-access`. Override it with the first main

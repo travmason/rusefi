@@ -43,10 +43,11 @@ import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 /**
- * ChatGPT troubleshooting through the existing Console connection. Construct and close on the EDT.
+ * AI troubleshooting through the existing Console connection. Construct and close on the EDT.
  * Saved conversations and the account sit in a sidebar; the main area shows the setup checklist until the
- * knowledge is prepared and a ChatGPT account with plan access is chosen, the sign-in card while the browser
- * sign-in runs, and the conversation once an account is ready.
+ * knowledge is prepared and a usable connection is chosen (a ChatGPT account with plan access, or an API
+ * connection to another provider), the sign-in card while the ChatGPT browser sign-in runs, and the conversation
+ * once a connection is ready.
  */
 public final class LLMTab implements AutoCloseable {
     // Never log prompts, reply text or tokens; operation names, model slugs and exceptions only.
@@ -57,9 +58,10 @@ public final class LLMTab implements AutoCloseable {
             + "measurements so far, citing the evidence collected in this conversation.";
     /** Sent when the user attaches files without typing anything. */
     static final String ATTACHMENTS_ONLY_PROMPT = "Please look at the attached files.";
-    static final String PRIVACY_NOTE = "Messages, requested ECU readings and source/wiki excerpts are sent to OpenAI. "
-            + "ECU access is read-only.";
+    static final String PRIVACY_NOTE = privacyNote("OpenAI");
     private static final String SETUP = "setup";
+    private static final String OPENING = "Opening account store...";
+    private static final String REMOVING = "Removing connection...";
     private static final String SIGN_IN = "signin";
     private static final String CHAT = "chat";
     private static final int CARD_WIDTH = 560;
@@ -94,6 +96,7 @@ public final class LLMTab implements AutoCloseable {
     private final JComboBox<Model> models = new JComboBox<>();
     private final JButton login = roomyButton("Continue with ChatGPT");
     private final JButton addAccount = roomyButton("Use another account");
+    private final JButton otherProvider = roomyButton("Other AI providers...");
     private final JButton cancelSignIn = roomyButton("Cancel sign-in");
     private final JButton send = new JButton("Send");
     private final JButton stop = new JButton("Stop");
@@ -133,7 +136,8 @@ public final class LLMTab implements AutoCloseable {
     private final JPanel signInBody = verticalBox();
     private final JPanel savedSignIn = verticalBox();
     private final JTextArea setupNotice = paragraph("");
-    private final JLabel signInStep = new JLabel("Sign in with your ChatGPT plan");
+    private final JLabel signInStep = new JLabel("Connect an AI service");
+    private final JLabel privacy = new JLabel(PRIVACY_NOTE);
     // browser sign-in card
     private final JLabel signInHint = new JLabel("Browser didn't open? Copy this link:");
     private final JTextField signInLink = new JTextField();
@@ -184,6 +188,9 @@ public final class LLMTab implements AutoCloseable {
     }
 
     interface ClientFactory { ChatGptClient create(Path storage) throws Exception; }
+    /** Asks for an API connection's settings: null {@code editing} adds one; returns null when cancelled. */
+    interface ConnectionEditor { ApiConnection edit(ChatGptClient.Account editing); }
+    private ConnectionEditor connectionEditor = editing -> ConnectionDialog.show(content, editing);
     interface BrowserOpener { boolean open(URI uri) throws Exception; }
     interface AuthDialogHandle { void dispose(); }
     /** Shown when the browser could not be opened for sign-in; the default points at the sign-in card's link. */
@@ -252,8 +259,16 @@ public final class LLMTab implements AutoCloseable {
         content.add(sidebarSplit, BorderLayout.CENTER);
         startDownload.addActionListener(e -> prepareSources(true));
 
-        login.addActionListener(e -> signIn(selectedId));
+        login.addActionListener(e -> {
+            Account selected = (Account) accounts.getSelectedItem();
+            if (selected != null && selected.isApi()) {
+                editConnection(selected);
+            } else {
+                signIn(selectedId);
+            }
+        });
         addAccount.addActionListener(e -> signIn(null));
+        otherProvider.addActionListener(e -> editConnection(null));
         cancelSignIn.addActionListener(e -> {
             if (signingIn && running != null) {
                 running.cancel();
@@ -341,7 +356,7 @@ public final class LLMTab implements AutoCloseable {
     }
 
     private void openAccountStore() {
-        perform("Opening account store...", cancellation -> {
+        perform(OPENING, cancellation -> {
             client = clients.create(storage);
             initialLastAccount = client.lastAccount();
             return () -> { };
@@ -385,7 +400,8 @@ public final class LLMTab implements AutoCloseable {
         try {
             List<Model> available = client.models(id, cancellation);
             if (available.isEmpty()) {
-                SwingUtilities.invokeLater(() -> notice("No models available for this connection. Check ChatGPT Settings > Usage."));
+                SwingUtilities.invokeLater(() -> notice(account.isApi() ? "No models available for this connection."
+                        : "No models available for this connection. Check ChatGPT Settings > Usage."));
             }
             return available;
         } catch (Exception e) {
@@ -397,13 +413,59 @@ public final class LLMTab implements AutoCloseable {
 
     private void signOut() {
         String id = selectedId;
+        Account selected = (Account) accounts.getSelectedItem();
+        boolean api = selected != null && selected.isApi();
         perform("Signing out...", cancellation -> {
             boolean revoked = client.signOut(id, cancellation);
             return () -> {
                 clearConversation();
                 models.removeAllItems();
-                setupNotice.setText(revoked ? "Signed out."
+                setupNotice.setText(api ? "API key removed from this computer. It stays valid until you delete it on the provider's website."
+                        : revoked ? "Signed out."
                         : "Signed out locally. Remote revocation was not confirmed; disconnect this app in ChatGPT Settings.");
+            };
+        });
+    }
+
+    /** Adds an API connection ({@code editing} null) or changes one, after the provider accepted it. */
+    private void editConnection(Account editing) {
+        if (running != null || closed || !ready) { return; }
+        ApiConnection settings = connectionEditor.edit(editing);
+        if (settings == null) { return; }
+        String id = editing == null ? null : editing.id;
+        perform("Checking the connection...", cancellation -> {
+            String saved = client.saveApiConnection(id, settings, cancellation);
+            List<Model> available = loadModels(saved, cancellation);
+            List<TroubleshootingSessionStore.Summary> recent = savedSessions.list(saved);
+            return () -> {
+                selectedId = saved;
+                clearConversation();
+                setModels(available);
+                setRecentSessions(recent);
+            };
+        });
+    }
+
+    /** Forgets an API connection, its key and its saved conversations. */
+    private void removeConnection(Account account) {
+        if (account == null || !account.isApi() || running != null) { return; }
+        int choice = JOptionPane.showConfirmDialog(content, "Remove the connection " + account.label + "?\n"
+                        + "Its API key and saved conversations are deleted from this computer.",
+                "Remove connection", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (choice != JOptionPane.YES_OPTION) { return; }
+        String id = account.id;
+        perform(REMOVING, cancellation -> {
+            for (TroubleshootingSessionStore.Summary session : savedSessions.list(id)) {
+                savedSessions.delete(id, session.id);
+            }
+            client.removeApiConnection(id);
+            return () -> {
+                if (id.equals(selectedId)) {
+                    selectedId = null;
+                    clearConversation();
+                    models.removeAllItems();
+                    setRecentSessions(Collections.emptyList());
+                }
             };
         });
     }
@@ -425,6 +487,8 @@ public final class LLMTab implements AutoCloseable {
         if (text.isEmpty() || model == null || running != null) { return; }
         List<Attachment> sent = new ArrayList<>(files);
         String id = selectedId;
+        Account account = (Account) accounts.getSelectedItem();
+        int deadlineSeconds = account == null ? LlmProvider.CHATGPT.turnSeconds : account.provider.turnSeconds;
         if (session != null && !session.isCurrent()) {
             session.close();
             session = null;
@@ -465,13 +529,13 @@ public final class LLMTab implements AutoCloseable {
         if (activeSession == null) {
             conversationTitle.setText(base.title);
         }
-        log.info("troubleshooting turn: model=" + model.slug + ", prompt=" + text.length() + " chars, "
+        log.info("troubleshooting turn: provider=" + (account == null ? "?" : account.provider.id) + ", model=" + model.slug + ", prompt=" + text.length() + " chars, "
                 + sent.size() + " attachments, " + history.size() + " history items");
         perform("Troubleshooting...", cancellation -> {
             ChatGptAgent.Tools tools = new TroubleshootingTools(current, knowledgeDirectory, turnEvidence);
             JSONArray completed = ChatGptAgent.run(
                     (input, definitions, delta, c) -> client.respondWithTools(id, model.slug, input, definitions, delta, c),
-                    tools, previous, text, sent, delta -> {
+                    tools, previous, text, sent, deadlineSeconds, delta -> {
                         turnTranscript.append(delta);
                         SwingUtilities.invokeLater(() -> { if (!closed) { chat.appendAssistant(delta); } });
                     }, progress -> {
@@ -554,7 +618,8 @@ public final class LLMTab implements AutoCloseable {
                     if (account.id.equals(selectedId)) { accounts.setSelectedItem(account); }
                 }
                 boolean loadInitialModels = false;
-                if ("Opening account store...".equals(message) && selectedId == null && !saved.isEmpty()) {
+                // on opening, or when the chosen connection was removed, pick the last used or another ready one
+                if ((OPENING.equals(message) || REMOVING.equals(message)) && selectedId == null && !saved.isEmpty()) {
                     Account initial = saved.stream().filter(account -> account.id.equals(initialLastAccount) && isReadyAccount(account))
                             .findFirst().orElseGet(() -> saved.stream().filter(LLMTab::isReadyAccount).findFirst().orElse(saved.get(0)));
                     selectedId = initial.id;
@@ -663,6 +728,7 @@ public final class LLMTab implements AutoCloseable {
         accounts.setEnabled(idle);
         addAccount.setEnabled(idle);
         addAccount.setVisible(accounts.getItemCount() > 0);
+        otherProvider.setEnabled(idle);
         savedSignIn.setVisible(accounts.getItemCount() > 0);
         login.setEnabled(idle && (selected == null || !selected.connected || selected.reLoginRequired || !selected.planEnabled));
         cancelSignIn.setEnabled(signingIn && running != null && !running.isCancelled() && !closed);
@@ -712,6 +778,7 @@ public final class LLMTab implements AutoCloseable {
         }
         conversationTitle.setText(activeSession == null ? "New conversation" : activeSession.title);
         conversations.showActive(activeSession == null ? null : activeSession.id);
+        privacy.setText(selected == null ? PRIVACY_NOTE : privacyNote(selected.recipient()));
         if (selected == null) {
             accountName.setText("Not signed in");
             accountName.setToolTipText(null);
@@ -739,12 +806,24 @@ public final class LLMTab implements AutoCloseable {
     }
 
     private void updateLoginLabel(Account selected) {
+        if (selected != null && selected.isApi()) {
+            login.setText(selected.provider.keyMode == LlmProvider.KeyMode.NONE ? "Edit connection" : "Enter API key");
+            login.setToolTipText("Change the saved " + selected.provider.displayName + " connection.");
+            return;
+        }
         boolean reLoginRequired = selected != null && selected.reLoginRequired;
         login.setText(reLoginRequired ? "Continue with ChatGPT (re-login required)" : "Continue with ChatGPT");
         login.setToolTipText(reLoginRequired ? "Re-login required for this saved connection." : "Sign in to ChatGPT.");
     }
 
     private void updateAccountStatus(Account selected) {
+        if (selected != null && selected.isApi()) {
+            status.setText(!selected.connected ? "API key needed" : selected.reLoginRequired ? "API key rejected"
+                    : selected.provider.baseUrlEditable ? selected.provider.displayName + " at " + ApiConnection.host(selected.settings.baseUrl)
+                    : selected.provider.displayName + " API key saved");
+            statusDot.colorKey = isReadyAccount(selected) ? "Console.Status.connected.dot" : "Console.Status.pending.dot";
+            return;
+        }
         status.setText(selected == null ? "Not connected" : selected.reLoginRequired ? "Re-login required"
                 : !selected.connected ? "Not connected" : selected.planEnabled ? "ChatGPT plan usage enabled"
                 : "Connected; plan access required");
@@ -826,7 +905,7 @@ public final class LLMTab implements AutoCloseable {
         text.setOpaque(false);
         text.add(accountName);
         text.add(status);
-        accountMenu.setToolTipText("Switch account, add an account or sign out");
+        accountMenu.setToolTipText("Switch account, add an account or AI provider, or sign out");
         accountMenu.getAccessibleContext().setAccessibleName("Account menu");
         accountMenu.addActionListener(e -> {
             JPopupMenu menu = buildAccountMenu();
@@ -861,12 +940,29 @@ public final class LLMTab implements AutoCloseable {
         }
         if (accounts.getItemCount() > 0) { menu.addSeparator(); }
         boolean idle = running == null && !closed && ready;
-        JMenuItem add = new JMenuItem(accounts.getItemCount() > 0 ? "Add account..." : "Sign in...");
+        JMenuItem add = new JMenuItem(accounts.getItemCount() > 0 ? "Add ChatGPT account..." : "Sign in with ChatGPT...");
         add.setEnabled(idle);
         add.addActionListener(e -> signIn(null));
         menu.add(add);
-        JMenuItem signOut = new JMenuItem("Sign out");
-        signOut.setEnabled(idle && selected != null && selected.connected);
+        JMenuItem other = new JMenuItem("Add Claude, Gemini, Ollama or other provider...");
+        other.setEnabled(idle);
+        other.addActionListener(e -> editConnection(null));
+        menu.add(other);
+        if (selected != null && selected.isApi()) {
+            menu.addSeparator();
+            JMenuItem edit = new JMenuItem("Edit connection...");
+            edit.setEnabled(idle);
+            edit.addActionListener(e -> editConnection(selected));
+            menu.add(edit);
+            JMenuItem remove = new JMenuItem("Remove connection...");
+            remove.setEnabled(idle);
+            remove.addActionListener(e -> removeConnection(selected));
+            menu.add(remove);
+        }
+        JMenuItem signOut = new JMenuItem(selected != null && selected.isApi() ? "Remove API key" : "Sign out");
+        // an Ollama connection has nothing to sign out of: it is removed instead
+        signOut.setEnabled(idle && selected != null && selected.connected
+                && (!selected.isApi() || selected.provider.keyMode != LlmProvider.KeyMode.NONE));
         signOut.addActionListener(e -> signOut());
         menu.add(signOut);
         return menu;
@@ -896,7 +992,7 @@ public final class LLMTab implements AutoCloseable {
         knowledgeReady.setForeground(themed("Console.Status.connected.foreground", Color.DARK_GRAY));
 
         accounts.setPreferredSize(new Dimension(320, JoinedButtons.HEIGHT));
-        accounts.setToolTipText("Saved ChatGPT account and workspace registrations");
+        accounts.setToolTipText("Saved ChatGPT sign-ins and AI provider connections");
         JLabel savedLabel = muted(new JLabel("Saved sign-in"));
         savedLabel.setFont(smallFont());
         savedLabel.setLabelFor(accounts);
@@ -906,9 +1002,15 @@ public final class LLMTab implements AutoCloseable {
         savedSignIn.add(Box.createVerticalStrut(10));
         login.putClientProperty(FlatClientProperties.STYLE_CLASS, "primary");
         addAccount.setToolTipText("Sign in with a different ChatGPT account or workspace");
+        otherProvider.setToolTipText("Use Anthropic Claude, Google Gemini or the OpenAI API with an API key, "
+                + "or models on your own Ollama or OpenAI-compatible server");
         setupNotice.setForeground(themed("Console.Status.pending.foreground", Color.DARK_GRAY));
+        JTextArea providers = muted(paragraph("Sign in with your ChatGPT plan, or use an API key for Claude, Gemini "
+                + "or OpenAI, or models on your own Ollama server."));
+        signInBody.add(left(providers));
+        signInBody.add(Box.createVerticalStrut(10));
         signInBody.add(left(savedSignIn));
-        signInBody.add(left(row(login, addAccount)));
+        signInBody.add(left(row(login, addAccount, otherProvider)));
         signInBody.add(Box.createVerticalStrut(6));
         signInBody.add(left(setupNotice));
 
@@ -932,7 +1034,8 @@ public final class LLMTab implements AutoCloseable {
         card.add(Box.createVerticalStrut(20));
         card.add(left(goodToKnow));
         card.add(Box.createVerticalStrut(6));
-        card.add(left(bullet("Your messages, the ECU readings the assistant asks for and source/wiki excerpts are sent to OpenAI.")));
+        card.add(left(bullet("Your messages, the ECU readings the assistant asks for and source/wiki excerpts are sent to "
+                + "the AI service you connect: OpenAI for ChatGPT, or the provider or server you add.")));
         card.add(left(bullet("ECU access is read-only: nothing in your tune is changed.")));
         card.add(left(bullet("Conversations are saved on this computer and can be resumed later. "
                 + "Ask the assistant to export a diagnostic case to save findings and evidence to a file.")));
@@ -985,7 +1088,7 @@ public final class LLMTab implements AutoCloseable {
     private JComponent createChatPage() {
         conversationTitle.setFont(boldFont(2));
         models.setPreferredSize(new Dimension(220, JoinedButtons.HEIGHT));
-        models.setToolTipText("ChatGPT model for this conversation");
+        models.setToolTipText("Model for this conversation");
         JLabel modelLabel = muted(new JLabel("Model"));
         modelLabel.setLabelFor(models);
         JPanel header = new JPanel(new BorderLayout(12, 0));
@@ -1025,7 +1128,7 @@ public final class LLMTab implements AutoCloseable {
         prompt.setWrapStyleWord(true);
         prompt.setMargin(new Insets(4, 4, 4, 4));
         prompt.setBackground(cardBackground());
-        prompt.getAccessibleContext().setAccessibleName("Message to ChatGPT");
+        prompt.getAccessibleContext().setAccessibleName("Message to the assistant");
         prompt.setToolTipText("Type a message, then press Enter or click Send. Shift+Enter starts a new line.");
         // Enter sends, as in chat apps; Shift+Enter is the text area's usual new line, Ctrl+Enter still sends
         InputMap promptKeys = prompt.getInputMap(JComponent.WHEN_FOCUSED);
@@ -1077,7 +1180,7 @@ public final class LLMTab implements AutoCloseable {
         box.add(promptScroll, BorderLayout.CENTER);
         box.add(slotColumn, BorderLayout.EAST);
 
-        JLabel privacy = muted(new JLabel(PRIVACY_NOTE));
+        muted(privacy);
         privacy.setFont(smallFont());
         JLabel keys = muted(new JLabel("Enter to send, Shift+Enter for a new line"));
         keys.setFont(smallFont());
@@ -1433,6 +1536,14 @@ public final class LLMTab implements AutoCloseable {
 
     /** The chosen account; package-private for tests. */
     Account selectedAccountForTest() { return (Account) accounts.getSelectedItem(); }
+
+    /** Replaces the connection dialog; package-private for tests. */
+    void setConnectionEditorForTest(ConnectionEditor editor) { connectionEditor = editor; }
+
+    /** Which service the footer says receives the conversation. */
+    static String privacyNote(String recipient) {
+        return "Messages, requested ECU readings and source/wiki excerpts are sent to " + recipient + ". ECU access is read-only.";
+    }
 
     /** Lets the user pick files to attach to the next message. */
     private void chooseAttachments() {

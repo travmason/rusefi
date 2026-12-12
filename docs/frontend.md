@@ -7,10 +7,11 @@ folder), which is just a thin wrapper that locates a JRE and starts the bundled 
 For the standalone Java ChatGPT sign-in and streaming terminal experiment, see
 [LLM tab sandbox](llm-tab-sandbox.md) (`./gradlew :ui:runLLMTabSandbox`).
 
-## ChatGPT troubleshooting
+## AI troubleshooting
 
-The experimental **Troubleshooting** tab provides browser ChatGPT sign-in and
-read-only tools using the existing ECU connection in online, non-log-viewer
+The experimental **Troubleshooting** tab provides browser ChatGPT sign-in or API
+connections to Anthropic Claude, Google Gemini, the OpenAI API, Ollama and
+OpenAI-compatible servers, and read-only tools using the existing ECU connection in online, non-log-viewer
 sessions. See
 [Console troubleshooting assistant](llm-troubleshooting.md) for usage, limits,
 packaging and developer validation.

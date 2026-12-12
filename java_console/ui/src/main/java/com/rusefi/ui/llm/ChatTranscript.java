@@ -38,7 +38,7 @@ final class ChatTranscript extends JPanel implements Scrollable {
         this.placeholder = placeholder;
         setLayout(new Column());
         setOpaque(true);
-        getAccessibleContext().setAccessibleName("ChatGPT conversation");
+        getAccessibleContext().setAccessibleName("Troubleshooting conversation");
         // a wrapped bubble's height depends on the width, so a new width needs a new layout
         addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent e) {

@@ -4,15 +4,16 @@ The tab is available in online Console sessions for acceptance testing. It is
 hidden in offline and log-viewer modes. The integration and tools are packaged
 in the Console JAR.
 
-The **Troubleshooting** tab uses ChatGPT with the Console's existing ECU
-connection. Connect to an ECU and open the tab. It first checks and extracts
+The **Troubleshooting** tab uses an AI service of the user's choice (see
+[AI providers](#ai-providers)) with the Console's existing ECU connection. Connect to an ECU and open the tab. It first checks and extracts
 the cached source ZIP in the background without making a network request.
 If the ZIP is missing, too small, expired or corrupt, the panel shows a source
 download prompt, **Start Download**, a progress bar and status text. All chat
 controls stay hidden until ZIP validation and extraction finish successfully.
 Download failures keep this screen visible and allow another attempt.
 
-Once sources are ready, the last-used saved account is selected if ready;
+Once sources are ready, the last-used saved connection (ChatGPT account or API
+connection) is selected if ready;
 otherwise another ready saved account is selected when available. Models load
 in the background, refreshing credentials when possible. Startup never opens
 a browser automatically. If authorization is needed, choose **Continue with
@@ -31,8 +32,9 @@ The app identifies itself as **rusEFI Updater**.
 
 The terminal shows streamed answers and tool names as they run. User messages,
 requested ECU evidence (including selected tune values, Lua source and captures)
-and retrieved source/wiki excerpts are sent to OpenAI
-using the selected ChatGPT plan.
+and retrieved source/wiki excerpts are sent to the selected connection's service:
+OpenAI for a ChatGPT plan or OpenAI API key, Anthropic, Google, or the configured
+Ollama/OpenAI-compatible server. The footer under the message box names it.
 ECU access is read-only; case export writes a local report:
 
 | Tool | Evidence |
@@ -146,18 +148,61 @@ chart-relative; `receivedAt` is host time. Invalid/oversized charts and timeouts
 are explicit errors. Completion, Stop and connection changes release only the
 assistant's observer, leaving the Console listener intact.
 
-**Stop** cancels the current turn. A turn also has a two-minute cancellation
-deadline, up to eight model requests and 24 tool calls. Failed, stopped and
+**Stop** cancels the current turn. A turn also has a cancellation deadline (two
+minutes for hosted providers, ten for Ollama and OpenAI-compatible servers),
+up to eight model requests and 24 tool calls. Failed, stopped and
 incomplete turns are not added to the next request. Network disconnect/read
 timeouts can delay cancellation finishing. **New conversation** clears the
 conversation and releases its polling/message subscriptions. Changing account
 or model also starts fresh. A changed ECU connection discards an in-progress
 turn; the next Send starts a fresh conversation.
 
-Authorization registrations, the stable host UUID, and refresh tokens remain
-in `~/.rusefi/llm-access/accounts.json`. Conversation history is memory-only except for explicitly exported cases.
-Sign out clears local tokens and attempts remote revocation. Only one instance
-can open an account store at a time.
+Authorization registrations, the stable host UUID, refresh tokens and API
+connections (including API keys) remain in `~/.rusefi/llm-access/accounts.json`,
+which is readable only by the user's account. Conversations are saved per
+connection under `sessions/` and exported cases under `diagnostic-cases/`.
+ChatGPT sign out clears local tokens and attempts remote revocation. Only one
+instance can open an account store at a time.
+
+## AI providers
+
+**Continue with ChatGPT** signs in with a ChatGPT plan in the browser.
+**Other AI providers...** on the setup checklist, or **Add Claude, Gemini,
+Ollama or other provider...** in the account menu, adds an API connection:
+
+| Provider | Needs | Notes |
+| --- | --- | --- |
+| Anthropic Claude | API key from the Claude Console | Billed to the API account, separate from a Claude.ai subscription |
+| Google Gemini | API key from Google AI Studio | Free tier or billing of that key |
+| OpenAI API | OpenAI API key | Billed to the API account, separate from a ChatGPT plan |
+| Ollama | Server address (default `http://localhost:11434`), context window | Local or LAN models; no key |
+| OpenAI-compatible server | Base URL ending in `/v1`, optional key, optional model names | LM Studio, vLLM, llama.cpp, OpenRouter and similar Chat Completions servers |
+
+**Connect** first lists the provider's models with the entered settings; a
+rejected key or unreachable server saves nothing and shows the provider's
+error message. Model lists come from the provider. Gemini and OpenAI lists
+are filtered to chat models; Ollama and compatible-server lists omit
+embedding models. Names typed for an OpenAI-compatible server are offered
+first and still work when the server cannot list its models.
+
+The model must support tool (function) calls. Ollama reports models without
+tool support when the first message is sent; choose a model such as `qwen3`,
+`llama3.1` or `mistral-small`. The Ollama context window (default 32768 tokens)
+is sent with every request because the assistant's instructions and tool
+definitions do not fit Ollama's small default window. Larger windows hold
+longer conversations but need more memory on the Ollama server.
+
+API keys travel only in request headers (`x-api-key`, `x-goog-api-key` or
+`Authorization: Bearer`), never in URLs, and redirects are not followed. An
+address with a key must use `https://` unless it is on this computer
+(`localhost`, `127.x.x.x`, `::1`). Ollama receives no credentials.
+
+The account menu offers **Edit connection...** (an empty key keeps the saved
+key), **Remove connection...** (also deletes that connection's saved
+conversations) and **Remove API key**, which deletes the key from this computer
+but not at the provider. A key the provider rejects (HTTP 401, or Gemini's
+`API_KEY_INVALID`) marks the connection; **Enter API key** then edits it.
+Saved conversations resume only with the connection that created them.
 
 ## Diagnostic case export
 
@@ -199,12 +244,28 @@ fails or the conversation is cleared; delete unwanted cases manually.
 
 ## Implementation
 
-`LLMTab` is production UI code. `ChatGptClient` implements the existing browser
-OAuth flow and streaming Responses transport. `ChatGptAgent` retains complete
-response output items (including opaque reasoning), executes only completed
-function calls, and sends `function_call_output` items with the matching
-`call_id`. Requests use `store=false`, `stream=true`, and serial tool execution.
-The history, arguments, text and tool results have explicit size limits.
+`LLMTab` is production UI code. `ChatGptClient` holds the account store and
+implements the ChatGPT browser OAuth flow and streaming Responses transport;
+it dispatches API connections to an `LlmBackend` per provider
+(`AnthropicBackend`, `GeminiBackend`, `OpenAiResponsesBackend`, `OllamaBackend`
+using Ollama's native `/api/chat`, and `ChatCompletionsBackend`). API
+connections are stored under the top-level `api_connections` key of
+`accounts.json`, not under `profiles`, so versions that only know ChatGPT can
+still open the store. Entries for providers this version does not know are
+kept but not offered.
+
+Conversation history is provider-neutral: every backend reads and returns
+OpenAI Responses-style items (`[tag:llm_canonical_history]` in `LlmBackend`),
+translating them to Anthropic messages, Gemini contents, Ollama or Chat
+Completions messages per request. Provider-only data, such as Gemini thought
+signatures that must be sent back with function calls, is kept in extra item
+fields. `ChatGptAgent` retains complete response output items (including
+opaque ChatGPT reasoning), executes only completed function calls, and sends
+`function_call_output` items with the matching `call_id`. Requests stream,
+store nothing at the provider (`store=false` where the API offers it) and run
+tools serially. Anthropic requests mark the tools, instructions and
+conversation so far for prompt caching. The history, arguments, text and tool
+results have explicit size limits.
 
 The Java reshuffle lets `:ui` depend on `:mcp_ecu`, which uses `:ecu_shared`
 instead of depending on UI. `ConsoleEcuSession` adapts MCP schemas and read
@@ -355,7 +416,10 @@ python3 -m unittest discover -s firmware/bin -p test_zip_firmware_source.py
 ```
 
 Tests use temporary credentials, fake OAuth/inference and mocked or local TCP
-ECUs. No live ChatGPT account or hardware is required. For an auth/UI sandbox:
+ECUs. No live ChatGPT account, API key, Ollama server or hardware is required.
+`LlmBackendsTest` covers each provider's request translation and stream parsing
+and the API-connection store; `ConnectionDialogTest` covers the connection form
+without opening a window. For an auth/UI sandbox:
 
 ```sh
 ./gradlew :ui:runLLMTabSandbox -PllmStore=/tmp/rusefi-chatgpt-dev

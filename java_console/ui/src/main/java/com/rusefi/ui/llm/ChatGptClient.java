@@ -23,7 +23,10 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-/** Direct, public-client ChatGPT OAuth + Responses API; call from one worker, never the EDT. */
+/**
+ * The assistant's saved connections: ChatGPT plan sign-ins (direct, public-client OAuth + Responses API) and API
+ * connections to other providers ({@link LlmBackend}). Call from one worker, never the EDT.
+ */
 @SuppressWarnings("unchecked") // json-simple exposes raw collections.
 public final class ChatGptClient implements Closeable {
     // Never log tokens, prompts, reply text or tool arguments; URLs, sizes and event names only.
@@ -33,31 +36,49 @@ public final class ChatGptClient implements Closeable {
     static final String DYNAMIC_CLIENT = "dynamic_agent_client";
     static final String PLAN_SCOPE = "chatgpt.tokens.use.direct";
     private static final long ACCESS_TOKEN_REFRESH_SKEW_MILLIS = 60000;
+    /**
+     * Top-level store key of the API connections, by ID. Not under "profiles": versions that only know ChatGPT
+     * refuse a store with profiles they cannot read, but keep unknown top-level keys.
+     */
+    static final String API_CONNECTIONS = "api_connections";
     private final ChatGptStore store;
     private final JSONObject profiles;
     private final Transport transport;
+    private final ApiHttp.Http http;
 
     public ChatGptClient(Path directory) throws Exception {
         this(directory, new HttpTransport());
     }
 
     ChatGptClient(Path directory, Transport transport) throws Exception {
+        this(directory, transport, new ApiHttp.UrlConnectionHttp());
+    }
+
+    ChatGptClient(Path directory, Transport transport, ApiHttp.Http http) throws Exception {
         this.store = new ChatGptStore(directory);
         this.profiles = (JSONObject) store.data.get("profiles");
         this.transport = transport;
+        this.http = http;
     }
 
     public static final class Account {
         public final String id;
+        public final LlmProvider provider;
         public final String label;
         /** The account's e-mail address, or empty if the sign-in did not report one. */
         public final String email;
+        /** Whether credentials are saved: tokens, or an API key where the provider needs one. */
         public final boolean connected;
+        /** Whether the account may be used for chat: ChatGPT plan scope, or any usable API connection. */
         public final boolean planEnabled;
         public final boolean reLoginRequired;
+        /** An API connection's settings without its key; null for ChatGPT. */
+        final ApiConnection settings;
 
         Account(String id, JSONObject profile) {
             this.id = id;
+            provider = LlmProvider.CHATGPT;
+            settings = null;
             boolean hasAccessToken = !string(profile, "access_token").isEmpty();
             boolean hasRefreshToken = !string(profile, "refresh_token").isEmpty();
             connected = hasAccessToken || hasRefreshToken;
@@ -68,6 +89,25 @@ public final class ChatGptClient implements Closeable {
             email = string(profile, "email");
             label = string(profile, "label") + " - " + email
                     + (connected ? "" : " (signed out)");
+        }
+
+        Account(String id, ApiConnection connection, boolean keyRejected) {
+            this.id = id;
+            provider = connection.provider;
+            settings = connection.withKey("");
+            connected = connection.hasUsableKey();
+            planEnabled = connected;
+            reLoginRequired = !connected || keyRejected;
+            email = "";
+            label = connection.name + (connection.name.equals(provider.displayName) ? "" : " - " + provider.displayName)
+                    + (connected ? "" : " (no API key)");
+        }
+
+        boolean isApi() { return settings != null; }
+
+        /** Who receives the conversation, e.g. "Anthropic" or "your Ollama server at localhost:11434". */
+        public String recipient() {
+            return provider.recipient(settings == null ? null : settings.baseUrl);
         }
 
         @Override public String toString() { return label; }
@@ -97,8 +137,101 @@ public final class ChatGptClient implements Closeable {
         for (Object key : profiles.keySet()) {
             result.add(new Account((String) key, (JSONObject) profiles.get(key)));
         }
+        for (Object key : apiConnections().keySet()) {
+            Object saved = apiConnections().get(key);
+            try {
+                if (!(saved instanceof JSONObject)) { throw new IOException("not an object"); }
+                result.add(new Account((String) key, ApiConnection.fromJson((JSONObject) saved),
+                        Boolean.TRUE.equals(((JSONObject) saved).get("key_rejected"))));
+            } catch (IOException e) {
+                // e.g. a provider added by a newer version: keep it in the file, do not offer it
+                log.info("skipping unusable API connection " + key);
+            }
+        }
         result.sort(Comparator.comparing(account -> account.label));
         return result;
+    }
+
+    // ---- API connections ---------------------------------------------------------------------------------------
+
+    /** The saved API connections; a damaged entry reads as none and is left in the file untouched. */
+    private JSONObject apiConnections() {
+        Object connections = store.data.get(API_CONNECTIONS);
+        if (connections == null) {
+            connections = new JSONObject();
+            store.data.put(API_CONNECTIONS, connections);
+        }
+        return connections instanceof JSONObject ? (JSONObject) connections : new JSONObject();
+    }
+
+    private boolean isApi(String id) {
+        return id != null && apiConnections().containsKey(id);
+    }
+
+    private ApiConnection apiConnection(String id) throws IOException {
+        Object saved = apiConnections().get(id);
+        if (!(saved instanceof JSONObject)) { throw new IOException("Select a saved connection."); }
+        return ApiConnection.fromJson((JSONObject) saved);
+    }
+
+    /**
+     * Adds ({@code id} null) or changes an API connection after checking that the provider accepts it by listing its
+     * models; nothing is saved when that fails. An empty key keeps the saved key of the same provider.
+     *
+     * @return the connection's ID
+     */
+    public String saveApiConnection(String id, ApiConnection settings, Cancellation cancellation) throws Exception {
+        ApiConnection connection = settings;
+        if (id != null) {
+            ApiConnection old = apiConnection(id);
+            if (connection.apiKey.isEmpty() && old.provider == connection.provider) {
+                connection = connection.withKey(old.apiKey);
+            }
+        }
+        if (!connection.hasUsableKey()) {
+            throw new IOException("Enter the " + connection.provider.displayName + " API key.");
+        }
+        List<Model> models;
+        try {
+            models = LlmBackend.create(connection, http).models(cancellation);
+        } catch (AuthRequiredException e) {
+            throw new IOException(e.getMessage());
+        }
+        if (models.isEmpty()) {
+            throw new IOException(connection.provider.displayName + " lists no models this assistant can use.");
+        }
+        cancellation.check();
+        if (!(store.data.get(API_CONNECTIONS) instanceof JSONObject)) {
+            throw new IOException("The saved API connections in accounts.json are damaged. Restore the file from a backup.");
+        }
+        String saved = id == null ? UUID.randomUUID().toString() : id;
+        apiConnections().put(saved, connection.toJson());
+        store.save();
+        log.info("saved " + connection.provider.id + " connection with " + models.size() + " models");
+        return saved;
+    }
+
+    /** Forgets an API connection and its key. */
+    public void removeApiConnection(String id) throws IOException {
+        if (apiConnections().remove(id) == null) { return; }
+        if (id.equals(store.data.get("last_account"))) { store.data.remove("last_account"); }
+        store.save();
+    }
+
+    private LlmBackend backend(String id) throws IOException {
+        ApiConnection connection = apiConnection(id);
+        if (!connection.hasUsableKey()) {
+            throw new AuthRequiredException("Enter the " + connection.provider.displayName + " API key to continue.");
+        }
+        return LlmBackend.create(connection, http);
+    }
+
+    private void markKeyRejected(String id) throws IOException {
+        JSONObject saved = (JSONObject) apiConnections().get(id);
+        if (saved != null && !Boolean.TRUE.equals(saved.get("key_rejected"))) {
+            saved.put("key_rejected", true);
+            store.save();
+        }
     }
 
     public String signIn(String accountId, Consumer<URI> openBrowser, Cancellation cancellation) throws Exception {
@@ -212,6 +345,14 @@ public final class ChatGptClient implements Closeable {
     }
 
     public List<Model> models(String id, Cancellation cancellation) throws Exception {
+        if (isApi(id)) {
+            try {
+                return backend(id).models(cancellation);
+            } catch (AuthRequiredException e) {
+                markKeyRejected(id);
+                throw e;
+            }
+        }
         JSONObject result;
         try {
             result = json("GET", RESOURCE + "/models", accessToken(id, cancellation), null, cancellation);
@@ -292,6 +433,14 @@ public final class ChatGptClient implements Closeable {
 
     public Response respondWithTools(String id, String model, JSONArray history, JSONArray tools,
                                      Consumer<String> delta, Cancellation cancellation) throws Exception {
+        if (isApi(id)) {
+            try {
+                return backend(id).respond(model, history, tools, ChatGptAgent.INSTRUCTIONS, delta, cancellation);
+            } catch (AuthRequiredException e) {
+                markKeyRejected(id);
+                throw e;
+            }
+        }
         JSONObject body = object("model", model, "input", history, "store", false, "stream", true,
                 "tools", tools, "parallel_tool_calls", false, "instructions", ChatGptAgent.INSTRUCTIONS);
         JSONArray include = new JSONArray();
@@ -334,6 +483,14 @@ public final class ChatGptClient implements Closeable {
 
     /** Always clears local tokens; false means remote revocation could not be confirmed. */
     public boolean signOut(String id, Cancellation cancellation) throws Exception {
+        if (isApi(id)) {
+            // the key stays valid at the provider; the user revokes it there
+            JSONObject saved = (JSONObject) apiConnections().get(id);
+            saved.remove("api_key");
+            saved.remove("key_rejected");
+            store.save();
+            return true;
+        }
         JSONObject current = profile(id);
         boolean revoked = true;
         try {
@@ -365,6 +522,12 @@ public final class ChatGptClient implements Closeable {
     }
 
     static Response readResponse(Reader input, Consumer<String> delta, Cancellation cancellation) throws Exception {
+        return readResponse(input, delta, cancellation, "ChatGPT");
+    }
+
+    /** A streamed Responses API reply; {@code service} names the provider in error messages. */
+    static Response readResponse(Reader input, Consumer<String> delta, Cancellation cancellation, String service) throws Exception {
+        boolean plan = "ChatGPT".equals(service);
         BufferedReader reader = new BufferedReader(input);
         StringBuilder data = new StringBuilder();
         StringBuilder answer = new StringBuilder();
@@ -383,13 +546,13 @@ public final class ChatGptClient implements Closeable {
                         String text = string(event, "delta");
                         answer.append(text);
                         if (answer.length() > 256 * 1024) {
-                            throw new IOException("ChatGPT reply exceeded the text limit.");
+                            throw new IOException(service + " reply exceeded the text limit.");
                         }
                         delta.accept(text);
                     } else if ("response.output_item.done".equals(type)) {
                         if (event.get("item") instanceof JSONObject) {
                             if (streamed.size() >= 256) {
-                                throw new IOException("ChatGPT returned too many response items.");
+                                throw new IOException(service + " returned too many response items.");
                             }
                             streamed.add(event.get("item"));
                         }
@@ -410,12 +573,17 @@ public final class ChatGptClient implements Closeable {
                         return new Response(answer.toString(), items);
                     } else if ("response.incomplete".equals(type)) {
                         log.error("response incomplete");
-                        throw new IOException("ChatGPT returned an incomplete response; the partial reply was not saved.");
+                        throw new IOException(service + " returned an incomplete response; the partial reply was not saved.");
                     } else if ("response.failed".equals(type) || "error".equals(type)) {
                         JSONObject details = event.get("response") instanceof JSONObject ? (JSONObject) event.get("response") : event;
                         details = details.get("error") instanceof JSONObject ? (JSONObject) details.get("error") : details;
                         String code = string(details, "code");
                         log.error("response " + type + ", code=" + code);
+                        if (!plan) {
+                            String detail = LlmBackend.shorten(string(details, "message"));
+                            throw new IOException(service + " response failed" + (detail.isEmpty() ? "" : ": " + detail)
+                                    + "; the partial reply was not saved.");
+                        }
                         if ("subscription_sharing_usage_limit_exceeded".equals(code) || "subscription_sharing_usage_unavailable".equals(code)) {
                             throw new IOException("ChatGPT plan usage is unavailable or its limit was reached. Open ChatGPT Settings > Usage.");
                         }
@@ -429,7 +597,7 @@ public final class ChatGptClient implements Closeable {
                 if (data.length() > 0) { data.append('\n'); }
                 data.append(value);
                 if (data.length() > 4 * 1024 * 1024) {
-                    throw new IOException("ChatGPT stream event exceeded the size limit.");
+                    throw new IOException(service + " stream event exceeded the size limit.");
                 }
             }
         }
@@ -558,7 +726,8 @@ public final class ChatGptClient implements Closeable {
 
     public static final class Cancellation {
         private volatile boolean cancelled;
-        private volatile HttpURLConnection connection;
+        /** The request Stop disconnects; set by {@link HttpTransport} and {@link ApiHttp.UrlConnectionHttp}. */
+        volatile HttpURLConnection connection;
         public void cancel() {
             cancelled = true;
             HttpURLConnection active = connection;
