@@ -171,7 +171,7 @@ Any code reachable from a unit-test build (`unit_tests/` itself, plus firmware s
 
 ## Source Control Hygiene
 
-- **Never commit or push — only a human does either.** Both `git commit` and `git push` (to any remote, any branch) are reserved for the human. Leave changes uncommitted in the working tree and summarize what changed; the human commits and pushes.
+- **Never commit or push — only a human does either.** Both `git commit` and `git push` (to any remote, any branch) are reserved for the human unless they tell you to do it. Leave changes uncommitted in the working tree and summarize what changed; the human commits and pushes.
 - **Git add is allowed; stage new files immediately**: When you create a new source file (C/C++ headers/sources, Java/Kotlin sources, unit tests, scripts, build files, resources, docs, etc.), run `git add <path>` as part of the same change so it shows up in `git status` / `git diff` and is not lost on the next clean or branch switch.
 - Do not stage `docs/report.md` (local commit-message preparation only), build artifacts or generated files (see "Do not attempt to commit any generated files" in [configuration-codegen.md](docs/AI/configuration-codegen.md)), IDE-local files, or user-specific configs. The report is excluded from the new-file staging rule even if it is already tracked.
 
