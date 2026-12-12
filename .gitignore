@@ -39,6 +39,12 @@ pixi.lock
 # Eclipse
 .metadata/
 
+# Eclipse / VS Code Java extension compile output of the Gradle modules; Gradle itself uses build/
+# (java_tools/ts_screenshots/bin/ holds tracked files, so only these subfolders are ignored)
+**/bin/main/
+**/bin/test/
+**/bin/testFixtures/
+
 # LSP server
 compile_commands.json
 
