@@ -32,7 +32,7 @@ on:
         type: boolean
 jobs:
   build-libopenblt-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
 # we are not using 'recursive' here, we have common_submodule_init.sh instead probably as a performance optimization?
@@ -73,7 +73,7 @@ jobs:
 #          ./deliver/libopenblt_jni.so
 
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
 
     - name: Dump GitHub context
@@ -145,7 +145,7 @@ jobs:
 #          ./deliver/libopenblt_jni.dylib
 
   generate-matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -168,7 +168,7 @@ jobs:
         printf 'matrix=%s\n' "$MATRIX" >> "$GITHUB_OUTPUT"
 
   build-firmware:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [
              # todo proper build of build-libopenblt #5866
       #build-libopenblt-linux,
@@ -402,7 +402,7 @@ jobs:
         path: ./artifacts/rusefi_bundle_${{matrix.build-target}}_autoupdate.zip
 
   build-universal-bundle:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7
 
